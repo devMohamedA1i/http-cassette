@@ -9,8 +9,22 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-SCRUB_HEADERS = {"authorization", "cookie", "set-cookie", "x-api-key"}
-_SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,})")
+SCRUB_HEADERS = {
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+    "x-auth-token",
+    "api-key",
+}
+_SECRET = re.compile(
+    r"(Bearer\s+[A-Za-z0-9._~+/=-]{8,}"
+    r"|sk-[A-Za-z0-9_-]{8,}"
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}"
+    r"|xox[baprs]-[A-Za-z0-9-]{10,})"
+)
 
 
 def scrub_text(text):
@@ -35,9 +49,20 @@ def _body_bytes(body):
     return str(body).encode()
 
 
+def _scrub_body(body):
+    raw = _body_bytes(body)
+    if not raw:
+        return b""
+    try:
+        decoded = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
+    return scrub_text(decoded).encode("utf-8")
+
+
 def request_key(method, url, body=b""):
     digest = hashlib.sha256(
-        str(method).upper().encode() + b" " + str(url).encode() + b"\x00" + _body_bytes(body)
+        str(method).upper().encode() + b" " + scrub_text(url).encode() + b"\x00" + _scrub_body(body)
     )
     return digest.hexdigest()[:16]
 
@@ -95,14 +120,16 @@ class Cassette:
         response_headers=None,
         response_body=b"",
     ):
+        clean_req = _scrub_body(request_body)
+        clean_resp = _scrub_body(response_body)
         entry = CassetteEntry(
             method=str(method).upper(),
             url=scrub_text(url),
             request_headers=scrub_headers(request_headers),
-            request_body_b64=base64.b64encode(_body_bytes(request_body)).decode(),
+            request_body_b64=base64.b64encode(clean_req).decode(),
             status=int(status),
             response_headers=scrub_headers(response_headers),
-            response_body_b64=base64.b64encode(_body_bytes(response_body)).decode(),
+            response_body_b64=base64.b64encode(clean_resp).decode(),
         )
         self.entries.append(entry)
         return entry
